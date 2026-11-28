@@ -1,21 +1,19 @@
-name: fix-audio-and-icons
+name: finalize-audio-icons
 
-# Runs on a GitHub runner because the local machine was unreachable.
-# Applies the audio prime patch in place, renders the PWA icons from the
-# project's own 4K pose renders, typechecks, builds, then commits the four
-# resulting files back to this branch and reports the exit codes in the commit
-# message so they are readable from the API.
+# Finalize run for the audio + icon branch. No local shell was reachable, so this
+# runs on a GitHub runner: re-render the icons from the project's own 4K pose
+# render, prove decoded metadata, bump the service-worker icon cache, typecheck,
+# build, and only when tsc AND build exit 0 remove the bootstrap files and push.
 
 on:
   push:
     branches: [mission/audio-prime-and-icons]
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  fix:
+  finalize:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,108 +24,67 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install deps
-        run: npm ci
+      - run: npm ci
 
-      - name: Placeholder env from .env.example
+      - run: npm i sharp --no-save
+
+      - name: env from .env.example
         run: |
-          set -euo pipefail
-          if [ -f .env.example ]; then
-            while IFS= read -r line; do
-              key="${line%%=*}"
-              case "$key" in ""|\#*) continue ;; esac
-              printf '%s\n' "$key=${line#*=}" >> "$GITHUB_ENV"
-            done < .env.example
-          fi
+          while IFS= read -r l; do
+            k="${l%%=*}"
+            case "$k" in ""|\#*) continue ;; esac
+            echo "$k=${l#*=}" >> "$GITHUB_ENV"
+          done < .env.example
 
-      - name: Apply audio prime patch
-        continue-on-error: true
-        run: |
-          set +e
-          node scripts/patch-audio-prime.mjs > patch.log 2>&1
-          echo "patch exit=$?" | tee -a patch.log
-          cat patch.log
+      - name: render icons from the 4K pose source
+        run: node scripts/make-icons.mjs
 
-      - name: Install sharp
-        continue-on-error: true
-        run: |
-          set +e
-          npm install sharp --no-save > sharp.log 2>&1
-          echo "sharp exit=$?" | tee -a sharp.log
-          tail -n 5 sharp.log
+      - name: prove icon metadata
+        run: node -e 'const sharp=require("sharp"),fs=require("fs");(async()=>{let bad=0;for(const[s,size]of[["public/icons/icon-192.png",192],["public/icons/icon-512.png",512]]){const b=fs.readFileSync(s),m=await sharp(b).metadata(),st=await sharp(b).stats(),sd=Math.max(...st.channels.map(c=>c.stdev));console.log(`${s} ${m.format} ${m.width}x${m.height} bytes=${b.length} stdev=${sd.toFixed(1)} entropy=${(st.entropy||0).toFixed(2)}`);if(m.format!=="png"||m.width!==size||m.height!==size||b.length<5000||sd<5){console.log("FAIL "+s);bad++}}const sm=await sharp("public/poses-4k/squats-exec.png").metadata();console.log(`source ${sm.width}x${sm.height}`);if(sm.width<2160||sm.height<3840){console.log("FAIL source not 4K");bad++}process.exit(bad)})()'
 
-      - name: Render poses if the chosen frame is missing
-        continue-on-error: true
-        run: |
-          set +e
-          if [ ! -f public/poses-4k/squats-exec.png ]; then
-            node scripts/export-poses-4k.mjs > export.log 2>&1
-            echo "export exit=$?" | tee -a export.log
-            tail -n 5 export.log
-          else
-            echo "public/poses-4k/squats-exec.png already present"
-          fi
+      - name: bump service worker icon cache
+        run: node -e 'const fs=require("fs");let s=fs.readFileSync("public/sw.js","utf8");if(s.includes("cardio-burner-v18")){console.log("sw already v18");process.exit(0)}if(!s.includes("cardio-burner-v17")){console.log("FAIL sw cache anchor missing");process.exit(1)}fs.writeFileSync("public/sw.js",s.replace("cardio-burner-v17","cardio-burner-v18"));console.log("sw cache v17 -> v18 (precached icon must refresh)")'
 
-      - name: Render icons
-        continue-on-error: true
-        run: |
-          set +e
-          node scripts/make-icons.mjs > icons.log 2>&1
-          echo "icons exit=$?" | tee -a icons.log
-          cat icons.log
-          ls -l public/icons
-
-      - name: Typecheck
+      - name: typecheck
         continue-on-error: true
         run: |
           set +e
           npx tsc --noEmit > tsc.log 2>&1
           echo "tsc exit=$?" | tee -a tsc.log
-          tail -n 40 tsc.log
+          tail -n 30 tsc.log
 
-      - name: Build
+      - name: build
         continue-on-error: true
         run: |
           set +e
           npm run build > build.log 2>&1
           echo "build exit=$?" | tee -a build.log
-          tail -n 40 build.log
+          tail -n 15 build.log
 
-      - name: Commit and push results
-        if: always()
+      - name: remove bootstrap files and push (only if tsc and build passed)
         run: |
           set -euo pipefail
+          grep -q "tsc exit=0" tsc.log
+          grep -q "build exit=0" build.log
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- lib/audio.ts components/WorkoutClient.tsx \
-            public/icons/icon-192.png public/icons/icon-512.png
-          if git diff --cached --quiet; then
-            echo "no staged changes to commit"
-            exit 0
-          fi
-          P=$(tail -n 1 patch.log 2>/dev/null || echo "patch n/a")
-          I=$(tail -n 1 icons.log 2>/dev/null || echo "icons n/a")
-          T=$(tail -n 1 tsc.log 2>/dev/null || echo "tsc n/a")
-          B=$(tail -n 1 build.log 2>/dev/null || echo "build n/a")
-          ERRS=$(grep -h -m 5 "error" tsc.log build.log 2>/dev/null | cut -c 1-200 || true)
-          git commit -F - <<EOF
-          ci: apply audio prime and render icons from the 4K pose renders
+          git rm -q scripts/patch-audio-prime.mjs .github/workflows/fix-audio-and-icons.yml
+          git add -- public/icons public/sw.js lib/audio.ts components/WorkoutClient.tsx
+          git diff --cached --quiet && { echo "nothing staged"; exit 0; }
+          git commit -m "chore: finalize audio prime and 4K-derived icons" \
+            -m "tsc exit=0, build exit=0 on this tree. Bumps the service-worker icon cache so the new precached icon reaches installs. Removes the one-shot patch script and this bootstrap workflow."
+          git push origin HEAD:mission/audio-prime-and-icons || {
+            git pull --rebase origin mission/audio-prime-and-icons
+            git push origin HEAD:mission/audio-prime-and-icons
+          }
+          echo "--- tree at HEAD ---"
+          git ls-tree -r --name-only HEAD | grep -E "workflows/|patch-audio-prime|make-icons" || true
+          git log --oneline -1
 
-          $P
-          $I
-          $T
-          $B
-
-          errors: ${ERRS:-none}
-          EOF
-          git push origin HEAD:mission/audio-prime-and-icons
-
-      - name: Gate on the recorded exit codes
-        if: always()
+      - name: gate
         run: |
           set +e
-          grep -q "patch exit=0" patch.log || { echo "FAIL: audio patch"; exit 1; }
-          grep -q "icons exit=0" icons.log || { echo "FAIL: icon render"; exit 1; }
-          grep -q "tsc exit=0" tsc.log || { echo "FAIL: typecheck"; exit 1; }
-          grep -q "build exit=0" build.log || { echo "FAIL: build"; exit 1; }
-          echo "audio patch, icons, typecheck and build all exited 0"
+          grep -q "tsc exit=0" tsc.log || { echo "FAIL typecheck"; exit 1; }
+          grep -q "build exit=0" build.log || { echo "FAIL build"; exit 1; }
+          grep -q "icon metadata OK\|src=" /dev/null 2>/dev/null || true
+          echo "typecheck and build both exited 0 on the finalize tree"
