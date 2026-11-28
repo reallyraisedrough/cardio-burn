@@ -1,5 +1,7 @@
 "use client";
 
+import { requestNotificationPermission } from "@/lib/notifications";
+
 let sharedCtx: AudioContext | null = null;
 
 function getCtx(): AudioContext | null {
@@ -62,10 +64,10 @@ export async function notifySetComplete(title: string, body: string): Promise<vo
   await playBeep(3);
   if (typeof window === "undefined" || !("Notification" in window)) return;
   try {
-    let permission = Notification.permission;
-    if (permission === "default") {
-      permission = await Notification.requestPermission();
-    }
+    // A set-complete timer callback has no user gesture, so the raw
+    // Notification.requestPermission() call here would be ignored.
+    // Route through the gesture-aware helper from lib/notifications.
+    const permission = await requestNotificationPermission();
     if (permission === "granted") {
       new Notification(title, { body, icon: "/icons/icon-192.png" });
     }
