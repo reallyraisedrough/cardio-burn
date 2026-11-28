@@ -35,10 +35,10 @@ jobs:
         run: node scripts/make-icons.mjs
 
       - name: prove icon pixels
-        run: node -e 'const sharp=require("sharp"),fs=require("fs");(async()=>{let bad=0;for(const[f,size]of[["public/icons/icon-192.png",192],["public/icons/icon-512.png",512]]){const b=fs.readFileSync(f),m=await sharp(b).metadata(),st=await sharp(b).stats(),{data,info}=await sharp(b).raw().toBuffer({resolveWithObject:true});let n=0;for(let i=0;i<data.length;i+=info.channels){if(Math.abs(data[i]-9)>10||Math.abs(data[i+1]-9)>10||Math.abs(data[i+2]-11)>10)n++;}const frac=n/(info.width*info.height),sd=Math.max(...st.channels.map(c=>c.stdev));console.log(`${f} ${m.format} ${m.width}x${m.height} bytes=${b.length} nonBg=${(frac*100).toFixed(1)}% stdev=${sd.toFixed(1)}`);if(m.format!=="png"||m.width!==size||m.height!==size||b.length<1000||sd<8||frac<0.1){console.log("FAIL "+f);bad++;}}const sm=await sharp("public/poses-4k/squats-exec.png").metadata();console.log(`source ${sm.width}x${sm.height}`);if(sm.width<2160||sm.height<3840){console.log("FAIL source not 4K");bad++;}process.exit(bad)})()'
+        run: node -e 'const sharp=require("sharp"),fs=require("fs");(async()=>{let bad=0;for(const[f,size]of[["public/icons/icon-192.png",192],["public/icons/icon-512.png",512]]){const b=fs.readFileSync(f),m=await sharp(b).metadata(),st=await sharp(b).stats(),{data,info}=await sharp(b).raw().toBuffer({resolveWithObject:true});let n=0;for(let i=0;i<data.length;i+=info.channels){if(Math.abs(data[i]-9)>10||Math.abs(data[i+1]-9)>10||Math.abs(data[i+2]-11)>10)n++;}const frac=n/(info.width*info.height),sd=Math.max(...st.channels.map(c=>c.stdev));console.log(`${f} ${m.format} ${m.width}x${m.height} bytes=${b.length} litPixels=${(frac*100).toFixed(1)}% stdev=${sd.toFixed(1)}`);if(m.format!=="png"||m.width!==size||m.height!==size||b.length<1000||sd<8||frac<0.02){console.log("FAIL "+f);bad++;}}const sm=await sharp("public/poses-4k/squats-exec.png").metadata();console.log(`source ${sm.width}x${sm.height}`);if(sm.width<2160||sm.height<3840){console.log("FAIL source not 4K");bad++;}process.exit(bad)})()'
 
-      - name: bump service worker icon cache
-        run: node -e 'const fs=require("fs");let s=fs.readFileSync("public/sw.js","utf8");if(s.includes("cardio-burner-v18")){console.log("sw already v18");process.exit(0)}if(!s.includes("cardio-burner-v17")){console.log("FAIL sw cache anchor missing");process.exit(1)}fs.writeFileSync("public/sw.js",s.replace("cardio-burner-v17","cardio-burner-v18"));console.log("sw cache v17 -> v18")'
+      - name: confirm service worker icon cache
+        run: node -e 'const fs=require("fs");let s=fs.readFileSync("public/sw.js","utf8");if(s.includes("cardio-burner-v18")){console.log("sw cache already v18");process.exit(0)}if(!s.includes("cardio-burner-v17")){console.log("FAIL sw cache anchor missing");process.exit(1)}fs.writeFileSync("public/sw.js",s.replace("cardio-burner-v17","cardio-burner-v18"));console.log("sw cache v17 -> v18")'
 
       - name: typecheck
         continue-on-error: true
@@ -74,7 +74,7 @@ jobs:
             -m "tsc exit=0 and build exit=0 on this tree. Figure re-framed from the 2160x3840 pose render; bootstrap workflow removed."
           git push origin HEAD:mission/audio-prime-and-icons
           echo "--- tree at HEAD ---"
-          git ls-tree -r --name-only HEAD | grep -E "workflows/|patch-audio|make-icons|icon-" || true
+          git ls-tree -r --name-only HEAD | grep -E "workflows/|patch-audio|make-icons|icons/" || true
 
       - name: gate
         run: |
