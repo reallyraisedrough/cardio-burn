@@ -15,14 +15,6 @@ jobs:
         with:
           node-version: 22
       - run: npm ci && npm i sharp --no-save
-      - name: reproduce committed renders twice
-        run: |
-          node scripts/make-icons.mjs --out .iconA
-          node scripts/make-icons.mjs --out .iconB
-          for f in public/icons/icon-192.png public/icons/icon-512.png; do
-            cmp "$f" ".iconA/$f" && echo "reproduced committed $f"
-          done
-          diff -r .iconA .iconB && echo "deterministic: two temp renders are byte-identical"
       - name: patch app/layout.tsx
         run: |
           node - <<'JS'
@@ -53,6 +45,14 @@ jobs:
           JS
       - name: emit icon set
         run: node scripts/make-icons.mjs
+      - name: regenerate and compare
+        run: |
+          node scripts/make-icons.mjs --out .iconA
+          node scripts/make-icons.mjs --out .iconB
+          for f in public/icons/icon-192.png public/icons/icon-512.png public/icons/apple-touch-icon.png public/icons/favicon-32.png app/favicon.ico; do
+            cmp "$f" ".iconA/$f" && echo "generator reproduces committed $f"
+          done
+          diff -r .iconA .iconB && echo "deterministic: two temp renders are byte-identical"
       - name: verify icon set
         run: node scripts/verify-icons.mjs
       - name: tsc
@@ -75,3 +75,5 @@ jobs:
           grep -n "icons\|apple:" app/layout.tsx
           echo "--- tree at HEAD ---"
           git ls-tree -r --name-only HEAD | grep -E "^(\.github|scripts/|public/icons/|app/favicon)" || echo "(none)"
+          echo "--- hashes at HEAD ---"
+          sha256sum public/icons/*.png app/favicon.ico
