@@ -1,5 +1,5 @@
 /* Cardio Burner — offline shell + local inspiration notifications */
-const CACHE = "cardio-burner-v17";
+const CACHE = "cardio-burner-v18";
 const MUSIC_CACHE = "cardio-burner-music-v1";
 // 3D pose renders (/poses/*.webp): never precached, cached the first time each is shown.
 const POSE_CACHE = "cardio-burner-poses-3d1";
