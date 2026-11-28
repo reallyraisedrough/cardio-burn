@@ -37,7 +37,7 @@ import {
   speakCoach,
 } from "@/lib/coach";
 import { createTimer, type TimerSnapshot } from "@/lib/timer";
-import { notifySetComplete } from "@/lib/audio";
+import { notifySetComplete, primeAudio } from "@/lib/audio";
 import { pauseMusic, resumeMusic, startMusic, stopMusic } from "@/lib/music";
 import { MusicControls } from "./MusicControls";
 import { formatMs, uid } from "@/lib/format";
@@ -231,6 +231,7 @@ export function WorkoutClient({
     if (!goal) return;
     // Inside the Begin tap, so iOS/Chrome autoplay rules allow it.
     startMusic();
+    primeAudio(); // same shared AudioContext as the beep
     setStartedAt(new Date().toISOString());
     setSets([]);
     setSetIndex(0);

@@ -13,14 +13,31 @@ function getCtx(): AudioContext | null {
   return sharedCtx;
 }
 
+/**
+ * Create and resume the one shared AudioContext from inside a user gesture.
+ * Browsers only allow resume() with user activation, so the workout-start tap
+ * primes this context; the set-complete beep then uses the same running one.
+ */
+export function primeAudio(): AudioContext | null {
+  const ctx = getCtx();
+  if (!ctx) return null;
+  if (ctx.state === "suspended") {
+    void ctx.resume().catch((err: unknown) => {
+      console.warn("[audio] resume failed while priming", err);
+    });
+  }
+  return ctx;
+}
+
 /** Short Web Audio beep alarm (no external assets). */
 export async function playBeep(times = 3): Promise<void> {
   const ctx = getCtx();
   if (!ctx) return;
-  if (ctx.state === "suspended") {
+  if (ctx.state !== "running") {
     try {
       await ctx.resume();
-    } catch {
+    } catch (err) {
+      console.warn("[audio] beep skipped: context is", ctx.state, err);
       return;
     }
   }
