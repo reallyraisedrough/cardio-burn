@@ -3,14 +3,18 @@
  *
  * In : public/poses-4k/<slug>-<phase>.png  (2160x3840, scripts/export-poses-4k.mjs)
  *      POSE_FRAMES in lib/poseFrames.ts
- * Out: public/icons/icon-192.png         192  figure 62%  (any + maskable safe zone)
- *      public/icons/icon-512.png         512  figure 62%  (any + maskable safe zone)
- *      public/icons/apple-touch-icon.png 180  figure 62%  (opaque, iOS home screen)
- *      public/icons/favicon-32.png        32  figure 92%  (tight crop, legible small)
+ * Out: public/icons/icon-192.png         192  (any + maskable safe circle)
+ *      public/icons/icon-512.png         512  (any + maskable safe circle)
+ *      public/icons/apple-touch-icon.png 180  (opaque, iOS home screen)
+ *      public/icons/favicon-32.png        32  tight crop, legible small
  *      app/favicon.ico                 16/32/48 tight crop (Next serves /favicon.ico)
  *
- * Maskable rule: a launcher mask clips to a centred circle of radius 0.4 x size, so the
- * figure's half-diagonal must stay inside it; that is asserted for every maskable output.
+ * Two composition rules:
+ *  - POSE_FRAMES is the union of the start and exec poses, so an exec frame can carry
+ *    empty plate below the crouched figure. The extracted crop is trimmed to its actual
+ *    ink before scaling, so the figure sits optically centred instead of riding high.
+ *  - Maskable icons size the figure to the largest bounding circle that still fits the
+ *    launcher safe circle (radius 0.4 x size), so no mask clips it and none is wasted.
  *
  * Run: node scripts/make-icons.mjs [--out <dir>] [slug] [phase]   (default: squats exec)
  */
@@ -23,6 +27,7 @@ const W = 2160;
 const H = 3840;
 const BG = "#09090b";
 const SAFE_RADIUS = 0.4;
+const SAFE_FILL = 0.98;
 const ICO_ENTRIES = [16, 32, 48];
 const ICO_FILE = "app/favicon.ico";
 const ICO_FIGURE = 0.92;
@@ -87,17 +92,29 @@ if (meta.width !== W || meta.height !== H) {
   process.exit(1);
 }
 
-// Figure region at native 4K resolution: everything below only ever downscales.
+// Native 4K figure region: everything below only ever downscales.
 const left = Math.max(0, Math.round(frame[0] * W));
 const top = Math.max(0, Math.round(frame[1] * H));
 const width = Math.min(W - left, Math.round((frame[2] - frame[0]) * W));
 const height = Math.min(H - top, Math.round((frame[3] - frame[1]) * H));
-const figure = await sharp(pose).extract({ left, top, width, height }).png().toBuffer();
-console.log(`figure ${width}x${height} from ${slug}-${phase}.png at ${left},${top}`);
+const region = await sharp(pose).extract({ left, top, width, height }).png().toBuffer();
+const { data: figure, info: ink } = await sharp(region)
+  .trim({ background: BG, threshold: 4 })
+  .png()
+  .toBuffer({ resolveWithObject: true });
+const aspect = ink.width / ink.height;
+console.log(
+  `figure crop ${width}x${height} -> ink ${ink.width}x${ink.height} ` +
+    `(${Math.round((100 * ink.height) / height)}% of crop height) from ${slug}-${phase}.png at ${left},${top}`,
+);
 
 async function render(size, fraction, maskable, label) {
-  const figH = Math.round(size * fraction);
-  const figW = Math.round(width * (figH / height));
+  let figH = Math.round(size * fraction);
+  if (maskable) {
+    // Biggest figure whose bounding circle still fits inside the safe circle.
+    figH = Math.round((2 * SAFE_RADIUS * SAFE_FILL * size) / Math.hypot(1, aspect));
+  }
+  const figW = Math.round(figH * aspect);
   const halfDiag = (0.5 * Math.hypot(figW, figH)) / size;
   if (figW > size || figH > size) throw new Error(`${label}: figure ${figW}x${figH} overflows ${size}px`);
   if (maskable && halfDiag > SAFE_RADIUS)
@@ -119,7 +136,8 @@ for (const job of PNG_JOBS) {
   if (wrote.width !== job.size || wrote.height !== job.size)
     throw new Error(`${job.file}: wrote ${wrote.width}x${wrote.height}`);
   console.log(
-    `${job.file} ${job.size}x${job.size} ${buffer.length} B figure ${figW}x${figH} halfDiag=${halfDiag.toFixed(3)}` +
+    `${job.file} ${job.size}x${job.size} ${buffer.length} B figure ${figW}x${figH} ` +
+      `(${Math.round((100 * figH) / job.size)}% h) halfDiag=${halfDiag.toFixed(3)}` +
       (job.maskable ? ` safe<=${SAFE_RADIUS}` : " tight"),
   );
 }
