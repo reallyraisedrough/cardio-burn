@@ -1,8 +1,9 @@
 /**
  * Asserts the committed icon set meets the bar (runs on the repo runner):
  *  - every declared path exists: manifest icons, layout metadata, /favicon.ico, sw precache
- *  - each PNG's real pixel size matches its declared size, is opaque, comes from the 4K art
+ *  - each PNG's real pixel size matches its declared size and every pixel is fully opaque
  *  - maskable entries keep the figure inside the 0.4 x size safe circle (measured on pixels)
+ *  - each icon has real rendered content (not a flat plate or a stamp)
  *  - app/favicon.ico is a real 16/32/48 ICO, not the Next.js starter file
  * Run: node scripts/verify-icons.mjs
  */
@@ -13,6 +14,8 @@ import sharp from "sharp";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BG = [9, 9, 11];
+const EDGE = 2; // anything this far from the plate colour is figure extent
+const LIT = 10; // brighter than this counts as visible detail
 const fails = [];
 let passed = 0;
 const must = (cond, msg) => {
@@ -26,24 +29,30 @@ const must = (cond, msg) => {
 };
 const pub = (p) => join(root, "public", p.replace(/^\//, ""));
 
-async function inkBox(file, size) {
-  const { data, info } = await sharp(file).raw().toBuffer({ resolveWithObject: true });
-  let x0 = size, y0 = size, x1 = -1, y1 = -1;
+// Downscaled 4K crop on a flat plate: outside the figure every pixel equals BG exactly,
+// so a low threshold finds the true extent even where the clothing is near-black.
+async function measure(file, size) {
+  const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  let x0 = size, y0 = size, x1 = -1, y1 = -1, lit = 0, opaque = true;
   for (let y = 0; y < info.height; y += 1) {
     for (let x = 0; x < info.width; x += 1) {
       const i = (y * info.width + x) * info.channels;
-      const ink =
-        Math.abs(data[i] - BG[0]) > 10 ||
-        Math.abs(data[i + 1] - BG[1]) > 10 ||
-        Math.abs(data[i + 2] - BG[2]) > 10;
-      if (!ink) continue;
+      if (info.channels > 3 && data[i + 3] !== 255) opaque = false;
+      const d = Math.max(
+        Math.abs(data[i] - BG[0]),
+        Math.abs(data[i + 1] - BG[1]),
+        Math.abs(data[i + 2] - BG[2]),
+      );
+      if (d <= EDGE) continue;
+      if (d > LIT) lit += 1;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
       if (y > y1) y1 = y;
     }
   }
-  return { w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  const empty = x1 < 0;
+  return { w: empty ? 0 : x1 - x0 + 1, h: empty ? 0 : y1 - y0 + 1, lit, opaque, pixels: size * size };
 }
 
 const manifestPath = join(root, "public/manifest.webmanifest");
@@ -61,12 +70,16 @@ for (const icon of manifest.icons ?? []) {
     meta.format === "png" && meta.width === dw && meta.height === dh,
     `${at} is png ${meta.width}x${meta.height} (declared ${icon.sizes})`,
   );
-  must(meta.hasAlpha === false, `${at} is opaque (no alpha channel)`);
+  const m = await measure(file, dw);
+  must(m.opaque, `${at} every pixel is opaque (alpha=255)`);
+  must(m.w > 0 && m.h > 0, `${at} contains rendered figure pixels`);
+  const share = m.lit / m.pixels;
+  must(share >= 0.02, `${at} has real detail: ${(100 * share).toFixed(1)}% lit pixels`);
   if ((icon.purpose ?? "").includes("maskable")) {
-    const box = await inkBox(file, dw);
-    const halfDiag = (0.5 * Math.hypot(box.w, box.h)) / dw;
-    must(halfDiag <= 0.4, `${at} maskable: figure ${box.w}x${box.h}, halfDiag ${halfDiag.toFixed(3)} <= 0.4`);
-    must(box.h / dh >= 0.5, `${at} figure fills ${Math.round((100 * box.h) / dh)}% of the height (not a stamp)`);
+    const halfDiag = (0.5 * Math.hypot(m.w, m.h)) / dw;
+    must(halfDiag <= 0.4, `${at} maskable: figure ${m.w}x${m.h}, halfDiag ${halfDiag.toFixed(3)} <= 0.4`);
+    must(m.h / dh >= 0.5, `${at} figure fills ${Math.round((100 * m.h) / dh)}% of the height (not a stamp)`);
+    must(m.w < dw && m.h < dh, `${at} plate shows around the figure (no edge-to-edge crop)`);
   }
 }
 
@@ -81,11 +94,13 @@ for (const p of new Set(declared)) {
   must(existsSync(file), `layout ${p} exists`);
   if (!existsSync(file)) continue;
   const meta = await sharp(file).metadata();
+  const m = await measure(file, meta.width);
   const named = Number((/-([0-9]+)\.png$/.exec(p) ?? [])[1]);
   if (Number.isFinite(named))
     must(meta.width === named && meta.height === named, `layout ${p} is ${meta.width}x${meta.height} (name says ${named})`);
   else must(meta.width === meta.height && meta.width >= 180, `layout ${p} is a square ${meta.width}px apple-touch icon`);
-  must(meta.hasAlpha === false, `layout ${p} is opaque`);
+  must(m.opaque, `layout ${p} every pixel is opaque (alpha=255)`);
+  must(m.lit / m.pixels >= 0.02, `layout ${p} has real detail: ${(100 * m.lit / m.pixels).toFixed(1)}% lit pixels`);
 }
 
 const icoPath = join(root, "app/favicon.ico");
