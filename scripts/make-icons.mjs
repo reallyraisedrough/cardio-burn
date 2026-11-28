@@ -1,43 +1,93 @@
-/** Render public/icons/icon-192.png + icon-512.png from a real 4K pose render.
+/**
+ * Renders the whole icon set from a real 4K pose render (no upscaling anywhere).
  *
- * The manifest declares purpose "any maskable", so the artwork must sit inside
- * the maskable safe zone: a centred circle of radius 0.4 x size. The figure is
- * therefore scaled to 62% of the canvas (half-diagonal ~0.37) and centred on a
- * full-bleed #09090b canvas, so no launcher mask can clip it.
- *
- * In : public/poses-4k/<slug>-<phase>.png (2160x3840, scripts/export-poses-4k.mjs)
+ * In : public/poses-4k/<slug>-<phase>.png  (2160x3840, scripts/export-poses-4k.mjs)
  *      POSE_FRAMES in lib/poseFrames.ts
- * Out: public/icons/icon-192.png, public/icons/icon-512.png
- * Run: node scripts/make-icons.mjs [slug] [phase]   (default: squats exec)
+ * Out: public/icons/icon-192.png         192  figure 62%  (any + maskable safe zone)
+ *      public/icons/icon-512.png         512  figure 62%  (any + maskable safe zone)
+ *      public/icons/apple-touch-icon.png 180  figure 62%  (opaque, iOS home screen)
+ *      public/icons/favicon-32.png        32  figure 92%  (tight crop, legible small)
+ *      app/favicon.ico                 16/32/48 tight crop (Next serves /favicon.ico)
+ *
+ * Maskable rule: a launcher mask clips to a centred circle of radius 0.4 x size, so the
+ * figure's half-diagonal must stay inside it; that is asserted for every maskable output.
+ *
+ * Run: node scripts/make-icons.mjs [--out <dir>] [slug] [phase]   (default: squats exec)
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const W = 2160, H = 3840, BG = "#09090b";
-const FIGURE_FRACTION = 0.62;
+const W = 2160;
+const H = 3840;
+const BG = "#09090b";
 const SAFE_RADIUS = 0.4;
+const ICO_ENTRIES = [16, 32, 48];
+const ICO_FILE = "app/favicon.ico";
+const ICO_FIGURE = 0.92;
+
+const PNG_JOBS = [
+  { file: "public/icons/icon-192.png", size: 192, figure: 0.62, maskable: true },
+  { file: "public/icons/icon-512.png", size: 512, figure: 0.62, maskable: true },
+  { file: "public/icons/apple-touch-icon.png", size: 180, figure: 0.62, maskable: true },
+  { file: "public/icons/favicon-32.png", size: 32, figure: 0.92, maskable: false },
+];
+
+const args = process.argv.slice(2);
+const outAt = args.indexOf("--out");
+const outRoot = outAt >= 0 ? join(root, args.splice(outAt, 2)[1]) : root;
+const [slug = "squats", phase = "exec"] = args;
 
 let sharp;
-try { ({ default: sharp } = await import("sharp")); }
-catch { console.error("sharp missing. Run: npm i -D sharp"); process.exit(1); }
+try {
+  ({ default: sharp } = await import("sharp"));
+} catch {
+  console.error("sharp missing. Run: npm i --no-save sharp");
+  process.exit(1);
+}
 
-const [slug = "squats", phase = "exec"] = process.argv.slice(2);
+// ICO container with PNG-compressed entries (Vista+; every current browser reads it).
+function encodeIco(entries) {
+  const head = Buffer.alloc(6 + entries.length * 16);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(entries.length, 4);
+  let offset = head.length;
+  entries.forEach(({ size, png }, i) => {
+    const at = 6 + i * 16;
+    head.writeUInt8(size % 256, at);
+    head.writeUInt8(size % 256, at + 1);
+    head.writeUInt16LE(1, at + 4);
+    head.writeUInt16LE(32, at + 6);
+    head.writeUInt32LE(png.length, at + 8);
+    head.writeUInt32LE(offset, at + 12);
+    offset += png.length;
+  });
+  return Buffer.concat([head, ...entries.map((e) => e.png)]);
+}
+
 const frames = new Map();
-const src = readFileSync(join(root, "lib/poseFrames.ts"), "utf8");
-for (const m of src.matchAll(/"([a-z-]+)":\s*\[\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\]/g))
+const table = readFileSync(join(root, "lib/poseFrames.ts"), "utf8");
+for (const m of table.matchAll(/"([a-z-]+)":\s*\[\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\]/g))
   frames.set(m[1], m.slice(2, 6).map(Number));
-if (!frames.size) { console.error("could not parse POSE_FRAMES"); process.exit(1); }
 const frame = frames.get(slug);
-if (!frame) { console.error(`no POSE_FRAMES entry "${slug}"; have: ${[...frames.keys()].join(", ")}`); process.exit(1); }
+if (!frame) {
+  console.error(`no POSE_FRAMES entry "${slug}"; have: ${[...frames.keys()].join(", ")}`);
+  process.exit(1);
+}
 
 const pose = join(root, `public/poses-4k/${slug}-${phase}.png`);
-if (!existsSync(pose)) { console.error(`missing ${pose}; render first: node scripts/export-poses-4k.mjs`); process.exit(1); }
+if (!existsSync(pose)) {
+  console.error(`missing ${pose}; render first: node scripts/export-poses-4k.mjs`);
+  process.exit(1);
+}
 const meta = await sharp(pose).metadata();
-if (meta.width !== W || meta.height !== H) console.warn(`warn: ${pose} is ${meta.width}x${meta.height}, expected ${W}x${H}`);
+if (meta.width !== W || meta.height !== H) {
+  console.error(`source ${pose} is ${meta.width}x${meta.height}, expected ${W}x${H}`);
+  process.exit(1);
+}
 
-// Figure region at native 4K resolution (no upscaling anywhere below).
+// Figure region at native 4K resolution: everything below only ever downscales.
 const left = Math.max(0, Math.round(frame[0] * W));
 const top = Math.max(0, Math.round(frame[1] * H));
 const width = Math.min(W - left, Math.round((frame[2] - frame[0]) * W));
@@ -45,19 +95,43 @@ const height = Math.min(H - top, Math.round((frame[3] - frame[1]) * H));
 const figure = await sharp(pose).extract({ left, top, width, height }).png().toBuffer();
 console.log(`figure ${width}x${height} from ${slug}-${phase}.png at ${left},${top}`);
 
-for (const size of [192, 512]) {
-  const figH = Math.round(size * FIGURE_FRACTION);
+async function render(size, fraction, maskable, label) {
+  const figH = Math.round(size * fraction);
   const figW = Math.round(width * (figH / height));
   const halfDiag = (0.5 * Math.hypot(figW, figH)) / size;
-  if (halfDiag > SAFE_RADIUS) {
-    console.error(`FAIL: figure half-diagonal ${halfDiag.toFixed(3)} exceeds maskable safe radius ${SAFE_RADIUS}`);
-    process.exit(1);
-  }
+  if (figW > size || figH > size) throw new Error(`${label}: figure ${figW}x${figH} overflows ${size}px`);
+  if (maskable && halfDiag > SAFE_RADIUS)
+    throw new Error(`${label}: maskable half-diagonal ${halfDiag.toFixed(3)} > ${SAFE_RADIUS}`);
   const scaled = await sharp(figure).resize(figW, figH, { fit: "inside" }).png().toBuffer();
-  const out = join(root, `public/icons/icon-${size}.png`);
-  await sharp({ create: { width: size, height: size, channels: 3, background: BG } })
+  const buffer = await sharp({ create: { width: size, height: size, channels: 3, background: BG } })
     .composite([{ input: scaled, left: Math.round((size - figW) / 2), top: Math.round((size - figH) / 2) }])
     .png({ compressionLevel: 9, adaptiveFiltering: true, palette: false })
-    .toFile(out);
-  console.log(`public/icons/icon-${size}.png ${size}x${size} ${statSync(out).size} B figure ${figW}x${figH} halfDiag=${halfDiag.toFixed(3)} safe<=${SAFE_RADIUS}`);
+    .toBuffer();
+  return { buffer, figW, figH, halfDiag };
 }
+
+for (const job of PNG_JOBS) {
+  const { buffer, figW, figH, halfDiag } = await render(job.size, job.figure, job.maskable, job.file);
+  const dest = join(outRoot, job.file);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, buffer);
+  const wrote = await sharp(dest).metadata();
+  if (wrote.width !== job.size || wrote.height !== job.size)
+    throw new Error(`${job.file}: wrote ${wrote.width}x${wrote.height}`);
+  console.log(
+    `${job.file} ${job.size}x${job.size} ${buffer.length} B figure ${figW}x${figH} halfDiag=${halfDiag.toFixed(3)}` +
+      (job.maskable ? ` safe<=${SAFE_RADIUS}` : " tight"),
+  );
+}
+
+const entries = [];
+for (const size of ICO_ENTRIES) {
+  const { buffer, figW, figH } = await render(size, ICO_FIGURE, false, `${ICO_FILE}@${size}`);
+  entries.push({ size, png: buffer });
+  console.log(`${ICO_FILE} entry ${size}x${size} ${buffer.length} B figure ${figW}x${figH}`);
+}
+const ico = encodeIco(entries);
+const icoDest = join(outRoot, ICO_FILE);
+mkdirSync(dirname(icoDest), { recursive: true });
+writeFileSync(icoDest, ico);
+console.log(`${ICO_FILE} ${ICO_ENTRIES.join("/")} ${ico.length} B entries=${entries.length}`);
