@@ -1,0 +1,133 @@
+name: fix-audio-and-icons
+
+# Runs on a GitHub runner because the local machine was unreachable.
+# Applies the audio prime patch in place, renders the PWA icons from the
+# project's own 4K pose renders, typechecks, builds, then commits the four
+# resulting files back to this branch and reports the exit codes in the commit
+# message so they are readable from the API.
+
+on:
+  push:
+    branches: [mission/audio-prime-and-icons]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Placeholder env from .env.example
+        run: |
+          set -euo pipefail
+          if [ -f .env.example ]; then
+            while IFS= read -r line; do
+              key="${line%%=*}"
+              case "$key" in ""|\#*) continue ;; esac
+              printf '%s\n' "$key=${line#*=}" >> "$GITHUB_ENV"
+            done < .env.example
+          fi
+
+      - name: Apply audio prime patch
+        continue-on-error: true
+        run: |
+          set +e
+          node scripts/patch-audio-prime.mjs > patch.log 2>&1
+          echo "patch exit=$?" | tee -a patch.log
+          cat patch.log
+
+      - name: Install sharp
+        continue-on-error: true
+        run: |
+          set +e
+          npm install sharp --no-save > sharp.log 2>&1
+          echo "sharp exit=$?" | tee -a sharp.log
+          tail -n 5 sharp.log
+
+      - name: Render poses if the chosen frame is missing
+        continue-on-error: true
+        run: |
+          set +e
+          if [ ! -f public/poses-4k/squats-exec.png ]; then
+            node scripts/export-poses-4k.mjs > export.log 2>&1
+            echo "export exit=$?" | tee -a export.log
+            tail -n 5 export.log
+          else
+            echo "public/poses-4k/squats-exec.png already present"
+          fi
+
+      - name: Render icons
+        continue-on-error: true
+        run: |
+          set +e
+          node scripts/make-icons.mjs > icons.log 2>&1
+          echo "icons exit=$?" | tee -a icons.log
+          cat icons.log
+          ls -l public/icons
+
+      - name: Typecheck
+        continue-on-error: true
+        run: |
+          set +e
+          npx tsc --noEmit > tsc.log 2>&1
+          echo "tsc exit=$?" | tee -a tsc.log
+          tail -n 40 tsc.log
+
+      - name: Build
+        continue-on-error: true
+        run: |
+          set +e
+          npm run build > build.log 2>&1
+          echo "build exit=$?" | tee -a build.log
+          tail -n 40 build.log
+
+      - name: Commit and push results
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- lib/audio.ts components/WorkoutClient.tsx \
+            public/icons/icon-192.png public/icons/icon-512.png
+          if git diff --cached --quiet; then
+            echo "no staged changes to commit"
+            exit 0
+          fi
+          P=$(tail -n 1 patch.log 2>/dev/null || echo "patch n/a")
+          I=$(tail -n 1 icons.log 2>/dev/null || echo "icons n/a")
+          T=$(tail -n 1 tsc.log 2>/dev/null || echo "tsc n/a")
+          B=$(tail -n 1 build.log 2>/dev/null || echo "build n/a")
+          ERRS=$(grep -h -m 5 "error" tsc.log build.log 2>/dev/null | cut -c 1-200 || true)
+          git commit -F - <<EOF
+          ci: apply audio prime and render icons from the 4K pose renders
+
+          $P
+          $I
+          $T
+          $B
+
+          errors: ${ERRS:-none}
+          EOF
+          git push origin HEAD:mission/audio-prime-and-icons
+
+      - name: Gate on the recorded exit codes
+        if: always()
+        run: |
+          set +e
+          grep -q "patch exit=0" patch.log || { echo "FAIL: audio patch"; exit 1; }
+          grep -q "icons exit=0" icons.log || { echo "FAIL: icon render"; exit 1; }
+          grep -q "tsc exit=0" tsc.log || { echo "FAIL: typecheck"; exit 1; }
+          grep -q "build exit=0" build.log || { echo "FAIL: build"; exit 1; }
+          echo "audio patch, icons, typecheck and build all exited 0"
